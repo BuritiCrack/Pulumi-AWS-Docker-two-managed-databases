@@ -994,8 +994,29 @@
     },
     "sha256": "39267fc0034910ef6754052b39719e7ffc86c446ba3e9a9834436bcc7d4a4ba6"
   },
+  "cloudwatch": {
+    "operations": {
+      "GetDashboard": [{"Name": "GetDashboard", "Service": "cloudwatch"}],
+      "PutDashboard": [{"Name": "PutDashboard", "Service": "cloudwatch"}],
+      "DeleteDashboards": [{"Name": "DeleteDashboards", "Service": "cloudwatch"}],
+      "DescribeAlarms": [{"Name": "DescribeAlarms", "Service": "cloudwatch"}],
+      "ListTagsForResource": [{"Name": "ListTagsForResource", "Service": "cloudwatch"}],
+      "PutMetricAlarm": [{"Name": "PutMetricAlarm", "Service": "cloudwatch"}, {"Name": "ListTagsForResource", "Service": "cloudwatch"}, {"Name": "TagResource", "Service": "cloudwatch"}],
+      "DeleteAlarms": [{"Name": "DeleteAlarms", "Service": "cloudwatch"}],
+      "TagResource": [{"Name": "TagResource", "Service": "cloudwatch"}],
+      "UntagResource": [{"Name": "UntagResource", "Service": "cloudwatch"}]
+    },
+    "supplemental_sources": {
+      "observability": {"source": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html", "note": "Manual dashboard/alarm lifecycle and refresh subset; no original machine-document hash claimed."}
+    }
+  },
   "logs": {
     "operations": {
+      "CreateLogDelivery": [{"Name": "CreateLogDelivery", "Service": "logs"}],
+      "UpdateLogDelivery": [{"Name": "UpdateLogDelivery", "Service": "logs"}],
+      "DeleteLogDelivery": [{"Name": "DeleteLogDelivery", "Service": "logs"}],
+      "GetLogDelivery": [{"Name": "GetLogDelivery", "Service": "logs"}],
+      "ListLogDeliveries": [{"Name": "ListLogDeliveries", "Service": "logs"}],
       "CreateLogGroup": [
         {
           "Name": "CreateLogGroup",
@@ -1059,7 +1080,10 @@
         }
       ]
     },
-    "sha256": "3c39d1980daecdcd70b6facfcde895c6018266cedd5de3fa7ecc1f2b883cd31a"
+    "sha256": "3c39d1980daecdcd70b6facfcde895c6018266cedd5de3fa7ecc1f2b883cd31a",
+    "supplemental_sources": {
+      "observability": {"source": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html", "required_actions": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Log_Delivery.html", "note": "Five permission-only delivery actions; original machine-document hash retained for original records only."}
+    }
   },
   "rds": {
     "operations": {

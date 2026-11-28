@@ -95,6 +95,7 @@ def render(account, region, boundary=None, subject_prefix=None):
                 discovery_reads.append(statement(["elasticache:CreateReplicationGroup"],
                     [f"arn:aws:elasticache:{region}:{account}:parametergroup:*"], regional))
             scoped, unscoped = [], []
+            cloudwatch_statements = []
             for action in sorted(actions):
                 # Observed identifier-less discovery authorizes against db:*, not
                 # the configured DB ID. Keep this read separate from RDS writes.
@@ -103,7 +104,16 @@ def render(account, region, boundary=None, subject_prefix=None):
                         [f"arn:aws:rds:{region}:{account}:db:*"], regional))
                     continue
                 metadata = scopes[service]["actions"][action]
+                if service == "cloudwatch":
+                    # Dashboard ARNs are global; alarms are regional. Never union
+                    # the two families across actions with different SAR scopes.
+                    for kind in metadata["resources"]:
+                        arn_region = "" if kind == "dashboard" else region
+                        arn = f"arn:aws:cloudwatch:{arn_region}:{account}:{resources[service][kind]}"
+                        cloudwatch_statements.append(statement(["cloudwatch:" + action], [arn], regional))
+                    continue
                 (scoped if metadata["resources"] else unscoped).append(service + ":" + action)
+            statements.extend(coalesce(cloudwatch_statements))
             if scoped:
                 arns = []
                 for suffixes in resources[service].values():

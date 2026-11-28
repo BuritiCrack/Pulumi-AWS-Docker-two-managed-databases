@@ -36,8 +36,12 @@
     "write": "CreateLoadBalancer DeleteLoadBalancer ModifyLoadBalancerAttributes SetSecurityGroups SetSubnets CreateTargetGroup DeleteTargetGroup ModifyTargetGroup ModifyTargetGroupAttributes CreateListener DeleteListener ModifyListener AddTags RemoveTags DescribeCapacityReservation"
   },
   "logs": {
-    "read": "DescribeLogGroups ListTagsForResource ListTagsLogGroup",
-    "write": "CreateLogGroup DeleteLogGroup PutRetentionPolicy DeleteRetentionPolicy TagResource UntagResource"
+    "read": "DescribeLogGroups ListTagsForResource ListTagsLogGroup GetLogDelivery ListLogDeliveries",
+    "write": "CreateLogGroup DeleteLogGroup PutRetentionPolicy DeleteRetentionPolicy TagResource UntagResource CreateLogDelivery UpdateLogDelivery DeleteLogDelivery"
+  },
+  "cloudwatch": {
+    "read": "GetDashboard DescribeAlarms ListTagsForResource",
+    "write": "PutDashboard DeleteDashboards PutMetricAlarm DeleteAlarms TagResource UntagResource"
   },
   "s3": {
     "read": "GetObject HeadObject HeadBucket GetBucketLocation ListObjectsV2",

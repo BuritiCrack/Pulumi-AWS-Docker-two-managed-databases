@@ -117,8 +117,8 @@ application role/policy itself. CI roles cannot manage these CI IAM objects.
 - `operations.json`: declared graph lifecycle/read operation inventory, including
   provider availability-zone lookup, ECS/ECR/Docker, and current labMode=true.
 - `sar.json`: original extracted official API-to-AuthorizedActions records for 182
-  operations, with original full-document SHA256 per service. The single manual
-  ELB supplement below is recorded separately, not covered by those hashes.
+  operations, with original full-document SHA256 per service. Manual ELB and
+  observability supplements below are recorded separately, not covered by those hashes.
   Original source pattern:
   `https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json`.
   This is the official machine Service Authorization Reference, not account APIs.
@@ -259,6 +259,49 @@ through TMP/TEMP/TMPDIR before Python starts; synthetic test children are remove
 in teardown. No live AWS/GitHub API, deployment or publication is performed by
 this fix. Independent verification and any guarded live IAM policy-version
 update remain parent-owned and do not authorize a deployment retry.
+
+## Observability lifecycle additions
+
+Source-only: a parent-authorized live IAM policy update is still required before
+an authorized shop deployment. Bootstrap refuses drift; it does not migrate the
+existing policies automatically. Nothing here executes that update or a deploy.
+
+- CloudWatch dashboard: `GetDashboard` in preview/deploy; `PutDashboard` and
+  `DeleteDashboards` deploy-only. ARN is **region-empty**
+  `arn:aws:cloudwatch::<ACCOUNT>:dashboard/shop-*`.
+- Alarms: `DescribeAlarms` and `ListTagsForResource` in both modes;
+  `PutMetricAlarm`, `DeleteAlarms`, `TagResource`, `UntagResource` deploy-only,
+  regional `alarm:shop-*`. Dashboard and alarm resource families are never unioned.
+  No metric/query/console-reader permissions are added to CI just to view widgets.
+- Redis delivery: only the five [documented permission-only actions](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Log_Delivery.html):
+  `GetLogDelivery`/`ListLogDeliveries` in both modes, with create/update/delete
+  deploy-only. AWS SAR supplies no resource type, so Resource `*` is unavoidable;
+  every grant retains the existing `aws:RequestedRegion = us-east-1` condition.
+- Named MySQL error logs: existing Logs lifecycle/tag/retention grants additionally
+  cover only `/aws/rds/instance/shop-mysql-dev/error` (plain and trailing `:*`
+  forms). Redis engine logs fit the existing `shop-*` family. No generic service
+  union is broadened beyond those explicitly needed log groups.
+
+`operations -> SAR -> scopes -> policies` remains the pipeline. Manual, bounded
+supplements cite the official [CloudWatch authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html)
+and [Logs authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html).
+Original extracted mappings, full-document hashes and ELB provenance are retained;
+no new machine-document hash is claimed for these supplements. New CloudWatch
+statements reuse the existing exact-field coalescing helper; all other statement
+shapes and the 6144-character statement-boundary packer remain unchanged.
+Preview retains policies 01/02; deploy retains 01/02 and adds 03 in all four
+boundary/prefix modes. Even maximal exact-field coalescing measured 12613 total
+characters for boundary-enabled deploy, exceeding two documents' combined 12288
+limit before document overhead. The parent authorized the existing packer's third
+policy rather than wildcard widening, grant removal or a quota increase. Native
+attachment limits and every per-policy size assertion remain enforced. Old
+complete grant/trust fingerprints are preserved after
+removing only independently asserted observability additions. RDS discovery,
+ELB capacity read and the CreateReplicationGroup parameter-family exception
+remain separately pinned. Tests are synthetic/public-CLI only and use the caller's
+isolated TEMP/TMP directories, removing their own fixture children on teardown.
+Console access, service-linked roles and native delivery success remain separate
+operator/deployment prerequisites; no live validation is claimed.
 
 ## Preview backend evidence (pinned Pulumi 3.212.0)
 

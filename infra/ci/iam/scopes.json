@@ -1780,8 +1780,30 @@
       }
     }
   },
+  "cloudwatch": {
+    "actions": {
+      "GetDashboard": {"conditions": [], "resources": ["dashboard"]},
+      "PutDashboard": {"conditions": ["aws:RequestTag/${TagKey}", "aws:ResourceTag/${TagKey}", "aws:TagKeys"], "resources": ["dashboard"]},
+      "DeleteDashboards": {"conditions": ["aws:ResourceTag/${TagKey}"], "resources": ["dashboard"]},
+      "DescribeAlarms": {"conditions": ["aws:ResourceTag/${TagKey}"], "resources": ["alarm"]},
+      "ListTagsForResource": {"conditions": ["aws:ResourceTag/${TagKey}", "cloudwatch:HasAccessGrant"], "resources": ["alarm"]},
+      "PutMetricAlarm": {"conditions": ["aws:RequestTag/${TagKey}", "aws:ResourceTag/${TagKey}", "aws:TagKeys", "cloudwatch:AlarmActions", "cloudwatch:AlarmTagsPropagationEnabled"], "resources": ["alarm"]},
+      "DeleteAlarms": {"conditions": ["aws:ResourceTag/${TagKey}"], "resources": ["alarm"]},
+      "TagResource": {"conditions": ["aws:RequestTag/${TagKey}", "aws:ResourceTag/${TagKey}", "aws:TagKeys", "cloudwatch:HasAccessGrant"], "resources": ["alarm"]},
+      "UntagResource": {"conditions": ["aws:ResourceTag/${TagKey}", "aws:TagKeys", "cloudwatch:HasAccessGrant"], "resources": ["alarm"]}
+    },
+    "resources": {
+      "dashboard": {"Name": "dashboard", "ARNFormats": ["arn:${Partition}:cloudwatch::${Account}:dashboard/${DashboardName}"], "ConditionKeys": ["aws:ResourceTag/${TagKey}"]},
+      "alarm": {"Name": "alarm", "ARNFormats": ["arn:${Partition}:cloudwatch:${Region}:${Account}:alarm:${AlarmName}"], "ConditionKeys": ["aws:ResourceTag/${TagKey}"]}
+    }
+  },
   "logs": {
     "actions": {
+      "CreateLogDelivery": {"conditions": [], "resources": []},
+      "UpdateLogDelivery": {"conditions": [], "resources": []},
+      "DeleteLogDelivery": {"conditions": [], "resources": []},
+      "GetLogDelivery": {"conditions": [], "resources": []},
+      "ListLogDeliveries": {"conditions": [], "resources": []},
       "CreateLogGroup": {
         "conditions": [
           "aws:RequestTag/${TagKey}",

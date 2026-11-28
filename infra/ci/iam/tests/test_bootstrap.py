@@ -31,6 +31,39 @@ def permission_grants(document, exclude=None, exclude_grants=()):
                    if {**s, "Action": action, "Resource": resource} not in exclude_grants})
 
 
+DASHBOARD_ACTIONS = {"GetDashboard", "PutDashboard", "DeleteDashboards"}
+ALARM_READS = {"DescribeAlarms", "ListTagsForResource"}
+ALARM_WRITES = {"PutMetricAlarm", "DeleteAlarms", "TagResource", "UntagResource"}
+DELIVERY_READS = {"GetLogDelivery", "ListLogDeliveries"}
+DELIVERY_WRITES = {"CreateLogDelivery", "UpdateLogDelivery", "DeleteLogDelivery"}
+RDS_LOG = f"arn:aws:logs:us-east-1:{ACCOUNT}:log-group:/aws/rds/instance/shop-mysql-dev/error"
+OBS_ACTIONS = {"cloudwatch:" + a for a in DASHBOARD_ACTIONS | ALARM_READS | ALARM_WRITES} | {
+    "logs:" + a for a in DELIVERY_READS | DELIVERY_WRITES}
+
+
+def without_observability(bundle):
+    """Remove only separately asserted additions, retaining historical fingerprints."""
+    bundle = json.loads(json.dumps(bundle))
+    for mode in ["preview", "deploy"]:
+        role = bundle[mode]
+        statements = []
+        for s in role["permissions"]["Statement"]:
+            s["Action"] = [a for a in s["Action"] if a not in OBS_ACTIONS]
+            s["Resource"] = [r for r in s["Resource"] if r not in {RDS_LOG, RDS_LOG + ":*"}]
+            if s["Action"]:
+                statements.append(s)
+        role["permissions"]["Statement"] = statements
+        chunks = [[]]
+        for s in statements:
+            candidate = {"Version": "2012-10-17", "Statement": [*chunks[-1], s]}
+            if len(json.dumps(candidate, separators=(",", ":"))) > 6144:
+                chunks.append([])
+            chunks[-1].append(s)
+        role["managed_policies"] = [{**role["managed_policies"][i], "document": {
+            "Version": "2012-10-17", "Statement": chunk}} for i, chunk in enumerate(chunks)]
+    return bundle
+
+
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory(prefix="iam-synthetic-")
@@ -257,6 +290,7 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
                 self.assertEqual(self.fixture.read_bytes(), before)
                 self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
                 for mode in ["preview", "deploy"]:
                     role = bundle[mode]
                     policies = role["managed_policies"]
@@ -305,6 +339,7 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
                 self.assertEqual(self.fixture.read_bytes(), before)
                 self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
                 preview = json.dumps(bundle["preview"], sort_keys=True, separators=(",", ":"))
                 self.assertEqual(hashlib.sha256(preview.encode()).hexdigest(), preview_hashes[immutable])
                 for mode in ["preview", "deploy"]:
@@ -361,6 +396,7 @@ class BootstrapTests(unittest.TestCase):
                 self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
                 self.assertEqual(self.fixture.read_bytes(), before)
                 self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
                 for mode in ["preview", "deploy"]:
                     role = bundle[mode]
                     self.assertEqual([p["name"] for p in role["managed_policies"]],
@@ -398,6 +434,53 @@ class BootstrapTests(unittest.TestCase):
                                                 for p in role["managed_policies"]]
                 canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
                 self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), fingerprint)
+
+    def test_observability_exact_grants_all_boundary_and_prefix_modes(self):
+        for boundary in [False, True]:
+            for immutable in [False, True]:
+                with self.subTest(boundary=boundary, immutable=immutable):
+                    before = self.fixture.read_bytes()
+                    args = self.args if boundary else self.args[:-2]
+                    extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                    result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    bundle = json.loads(result.stdout)
+                    self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
+                    self.assertEqual(self.fixture.read_bytes(), before)
+                    self.assertFalse(self.output.exists())
+                    for mode in ["preview", "deploy"]:
+                        role = bundle[mode]
+                        grants = [json.loads(g) for g in permission_grants(role["permissions"])]
+                        expected = set()
+                        actions = {"GetDashboard"} | ALARM_READS
+                        if mode == "deploy":
+                            actions |= DASHBOARD_ACTIONS | ALARM_WRITES
+                        for action in actions:
+                            resource = (f"arn:aws:cloudwatch::{ACCOUNT}:dashboard/shop-*" if action in DASHBOARD_ACTIONS
+                                        else f"arn:aws:cloudwatch:us-east-1:{ACCOUNT}:alarm:shop-*")
+                            expected.add(("cloudwatch:" + action, resource))
+                        deliveries = DELIVERY_READS | (DELIVERY_WRITES if mode == "deploy" else set())
+                        expected |= {("logs:" + a, "*") for a in deliveries}
+                        actual = {(g["Action"], g["Resource"]) for g in grants if g["Action"] in OBS_ACTIONS}
+                        self.assertEqual(actual, expected)
+                        for g in grants:
+                            if g["Action"] in OBS_ACTIONS:
+                                self.assertEqual(g["Condition"], {"StringEquals": {"aws:RequestedRegion": "us-east-1"}})
+                        for suffix in ["", ":*"]:
+                            actual_logs = {g["Action"] for g in grants if g["Resource"] == RDS_LOG + suffix}
+                            expected_logs = {"logs:ListTagsForResource", "logs:ListTagsLogGroup"}
+                            if mode == "deploy":
+                                expected_logs |= {"logs:" + a for a in ["CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagResource", "UntagResource", "TagLogGroup"]}
+                            self.assertEqual(actual_logs, expected_logs)
+                        policies = role["managed_policies"]
+                        indices = [1, 2] if mode == "preview" else [1, 2, 3]
+                        self.assertEqual([p["name"] for p in policies], [f"prestashop-github-{mode}-{i:02}" for i in indices])
+                        self.assertEqual([p["arn"] for p in policies], [f"arn:aws:iam::{ACCOUNT}:policy/prestashop/github-oidc-cicd/prestashop-github-{mode}-{i:02}" for i in indices])
+                        self.assertEqual(permission_grants(role["permissions"]), permission_grants({"Statement": [s for p in policies for s in p["document"]["Statement"]]}))
+                        for p in policies:
+                            self.assertLessEqual(len(json.dumps(p["document"], separators=(",", ":"))), 6144)
+                        if mode == "preview":
+                            self.assertTrue(all(g["Action"].split(":")[1].startswith(("Get", "List", "Describe", "BatchGet", "BatchCheck")) for g in grants))
 
     def test_apply_requires_private_fresh_output(self):
         self.rejected(self.run_cli("--apply"), "apply requires private fresh output directory", self.fixture.read_bytes())

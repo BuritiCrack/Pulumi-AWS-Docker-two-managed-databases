@@ -12,5 +12,6 @@
   "secretsmanager": {"Secret": ["secret:shop-admin-*", "secret:shop-mysql-password-*", "secret:shop-redis-token-*"]},
   "elasticfilesystem": {"file-system": "file-system/*", "access-point": "access-point/*"},
   "elasticloadbalancing": {"loadbalancer/app/": "loadbalancer/app/shop-*/*", "listener/app": "listener/app/shop-*/*/*", "targetgroup": "targetgroup/shop-*/*"},
-  "logs": {"log-group": "log-group:shop-*"}
+  "logs": {"log-group": ["log-group:shop-*", "log-group:/aws/rds/instance/shop-mysql-dev/error"]},
+  "cloudwatch": {"dashboard": "dashboard/shop-*", "alarm": "alarm:shop-*"}
 }
