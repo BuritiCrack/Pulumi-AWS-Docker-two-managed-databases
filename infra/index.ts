@@ -5,6 +5,7 @@ import { Network } from "./components/network";
 import { Database } from "./components/database";
 import { Cache } from "./components/cache";
 import { Storefront } from "./components/storefront";
+import { Observability } from "./components/observability";
 
 export = async () => {
   const config = loadSettings();
@@ -30,6 +31,14 @@ export = async () => {
     databasePasswordSecretArn: database.passwordSecretArn, cacheHost: cache.host,
     cacheTokenSecretArn: cache.authTokenSecretArn, region,
   }, opts);
+  const observability = new Observability("shop-observability", {
+    region, clusterName: shop.clusterName, serviceName: shop.serviceName,
+    loadBalancer: shop.loadBalancerArnSuffix, targetGroup: shop.targetGroupArnSuffix,
+    fileSystemId: shop.fileSystemId, applicationLogGroup: shop.logGroupName,
+    databaseIdentifier: database.identifier, allocatedStorage: database.allocatedStorage,
+    databaseLogGroup: database.errorLogGroupName!, cacheClusterIds: cache.memberClusters,
+    cacheLogGroup: cache.engineLogGroupName,
+  }, opts);
   return { url: shop.url, adminUrl: pulumi.interpolate`${shop.url}/backoffice`,
-    clusterName: shop.clusterName, serviceName: shop.serviceName };
+    clusterName: shop.clusterName, serviceName: shop.serviceName, dashboardUrl: observability.dashboardUrl };
 };

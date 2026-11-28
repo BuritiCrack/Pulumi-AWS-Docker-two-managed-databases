@@ -21,6 +21,10 @@ export interface StorefrontArgs {
 }
 
 export class Storefront extends pulumi.ComponentResource {
+  readonly loadBalancerArnSuffix: pulumi.Output<string>;
+  readonly targetGroupArnSuffix: pulumi.Output<string>;
+  readonly fileSystemId: pulumi.Output<string>;
+  readonly logGroupName: pulumi.Output<string>;
   readonly url: pulumi.Output<string>;
   readonly clusterName: pulumi.Output<string>;
   readonly serviceName: pulumi.Output<string>;
@@ -134,9 +138,15 @@ export class Storefront extends pulumi.ComponentResource {
     }, { ...child, dependsOn: [
       ...mounts, listener, taskIngress, executionBase, secretPolicy, filesPolicy, adminVersion,
     ] });
+    this.loadBalancerArnSuffix = loadBalancer.arnSuffix;
+    this.targetGroupArnSuffix = target.arnSuffix;
+    this.fileSystemId = filesystem.id;
+    this.logGroupName = logs.name;
     this.url = pulumi.interpolate`http://${loadBalancer.dnsName}`;
     this.clusterName = cluster.name;
     this.serviceName = service.name;
-    this.registerOutputs({ url: this.url, clusterName: this.clusterName, serviceName: this.serviceName });
+    this.registerOutputs({ url: this.url, clusterName: this.clusterName, serviceName: this.serviceName,
+      loadBalancerArnSuffix: this.loadBalancerArnSuffix, targetGroupArnSuffix: this.targetGroupArnSuffix,
+      fileSystemId: this.fileSystemId, logGroupName: this.logGroupName });
   }
 }

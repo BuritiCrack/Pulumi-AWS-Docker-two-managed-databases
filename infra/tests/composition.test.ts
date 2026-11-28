@@ -4,7 +4,8 @@ import * as pulumi from "@pulumi/pulumi";
 const resources: pulumi.runtime.MockResourceArgs[] = [];
 pulumi.runtime.setMocks({
   newResource: args => { resources.push(args); return { id: args.name + "-id", state: {
-    ...args.inputs, arn: "arn:aws:mock:" + args.name, name: args.name,
+    ...args.inputs, arn: "arn:aws:mock:" + args.name, name: args.inputs.name ?? args.name,
+    arnSuffix: args.type.includes("targetGroup") ? "targetgroup/actual/123" : "app/actual/456", memberClusters: ["shop-redis-001"],
     address: "mysql.internal", primaryEndpointAddress: "redis.internal",
     dnsName: "shop.example.test", repositoryUrl: "123.dkr.ecr.us-east-1.amazonaws.com/shop",
     registryId: "123", repoDigest: "shop@sha256:test",
@@ -22,7 +23,8 @@ pulumi.runtime.setAllConfig({
 test("Entry point composes all blocks and exports only operational outputs", async () => {
   const entrypoint = (await import("../index")).default;
   const result = await entrypoint();
-  assert.deepEqual(Object.keys(result).sort(), ["adminUrl", "clusterName", "serviceName", "url"]);
+  assert.deepEqual(Object.keys(result).sort(), ["adminUrl", "clusterName", "dashboardUrl", "serviceName", "url"]);
+  await new Promise(resolve => result.dashboardUrl.apply(resolve));
   assert.equal(await new Promise(resolve => result.url.apply(resolve)), "http://shop.example.test");
   await new Promise(resolve => result.serviceName.apply(resolve));
   for (const type of ["prestashop:network:Network", "prestashop:data:Database", "prestashop:data:Cache", "prestashop:compute:Storefront", "prestashop:compute:ContainerImage"]) {
@@ -30,6 +32,12 @@ test("Entry point composes all blocks and exports only operational outputs", asy
   }
   const database = resources.find(resource => resource.type === "aws:rds/instance:Instance")!;
   assert.equal(database.inputs.identifier, "shop-mysql-test");
+  assert.deepEqual(database.inputs.enabledCloudwatchLogsExports, ["error"]);
+  const dashboard = resources.find(r => r.type === "aws:cloudwatch/dashboard:Dashboard")!;
+  const body = JSON.parse(dashboard.inputs.dashboardBody);
+  assert.ok(JSON.stringify(body).includes("/aws/rds/instance/shop-mysql-test/error"));
+  assert.equal(resources.filter(r => r.type === "aws:cloudwatch/logGroup:LogGroup").length, 3);
+  assert.ok(resources.filter(r => r.type === "aws:cloudwatch/logGroup:LogGroup").every(r => r.inputs.retentionInDays === 7));
   const task = resources.find(resource => resource.type === "aws:ecs/taskDefinition:TaskDefinition")!;
   const definition = JSON.parse(task.inputs.containerDefinitions)[0];
   assert.equal(definition.environment.find((item: { name: string }) => item.name === "DB_SERVER").value, "mysql.internal");

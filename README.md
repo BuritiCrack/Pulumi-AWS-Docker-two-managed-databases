@@ -14,6 +14,7 @@ infra/components/database.ts  # RDS MySQL and password secret
 infra/components/cache.ts     # Redis OSS with TLS/AUTH and token secret
 infra/components/image.ts     # ECR and pinned custom Docker image
 infra/components/storefront.ts# Fargate, ALB, EFS, IAM and logs
+infra/components/observability.ts # Native CloudWatch dashboard and four alarms
 infra/tests/                  # Pulumi mocks: no AWS calls
 docker/prestashop/             # Redis integration and image bootstrap
 ```
@@ -309,6 +310,47 @@ helper does not unlock Pulumi or configure AWS for a regular CLI caller.
 
 Deterministic helper checks (no AWS, Docker login or credential-helper calls):
 `powershell.exe -NoProfile -File infra/tests/ecr-auth.test.ps1`.
+
+## CloudWatch observability (source-only)
+
+After a separately authorized deployment, open the `dashboardUrl` stack output
+in the AWS console (authenticated operator access required). One native dashboard
+shows target health, ALB request counts (`Sum`), ECS CPU/memory, MySQL CPU/free
+memory/connections/storage, Redis CPU/memory per actual member cluster, EFS stored
+bytes, three log tables and alarm state. Select an alarm for native history; the
+dashboard also links to CloudWatch alarms. There are **no external notifications,
+SNS topics or incident-management workflow**.
+
+| Signal | Meaning / limit |
+|--------|-----------------|
+| ALB target health | `/health.php` checks DB and cache; an application-path proxy, not independent browser/checkout uptime |
+| CPU / memory | Fargate's automatic `AWS/ECS` service metrics; MySQL `FreeableMemory` is bytes, Redis native memory usage is percent; no Container Insights/collectors |
+| Storage | MySQL allocated/free/derived used bytes, not an autoscaling forecast; EFS `StorageBytes` Total at 900 seconds, not a capacity percentage |
+| Logs | Existing application group + MySQL error export + Redis engine-log delivery, all retained 7 days; no general/slow/audit logging |
+
+Four actionless alarms evaluate consecutive one-minute periods: **zero healthy
+targets for 2 minutes** (Maximum <1); ECS CPU and memory each **strictly >80% for
+5 minutes** (Average); MySQL free storage **strictly <20% of allocated GiB converted
+to bytes for 5 minutes** (Average). All require every datapoint in the window;
+missing data is `notBreaching`, so telemetry gaps are not outages and must be
+inspected separately. Evaluation/ingestion delays mean these are not wall-clock
+availability guarantees. Lab deployments intentionally take the single task down.
+
+The shop already passes a stable MySQL identifier, allowing its exact named error
+log group to be created **before** enabling exports, without renaming the database.
+Other `Database` callers that omit `identifier` retain provider autonaming and do
+not enable error exports or create that group (avoids a dependency cycle/race).
+Redis delivery changes use `applyImmediately`, as AWS requires; subsequent pending
+cache modifications may also be applied immediately and brief downtime is possible.
+
+Dashboard/alarm/log ingestion, retained storage and Logs Insights queries can incur
+charges; the table's 50-row limit bounds results, not bytes scanned. Keep query time
+ranges short. Native metrics/logs may be delayed or empty until services run or emit
+events. Operator viewing/query permissions are separate from CI lifecycle IAM.
+The [CI IAM additions](infra/ci/iam/README.md#observability-lifecycle-additions)
+require a separately authorized live policy update **before** deployment; rendering
+these files updates neither IAM nor AWS resources. No preview/up/refresh, live
+log-delivery validation or browser probe was performed by this implementation.
 
 ## Costs and safety
 

@@ -6,7 +6,7 @@ pulumi.runtime.setMocks({
   newResource: args => {
     resources.push(args);
     return { id: args.name + "-id", state: {
-      ...args.inputs, arn: "arn:aws:mock:" + args.name,
+      ...args.inputs, name: args.inputs.name ?? args.name, arn: "arn:aws:mock:" + args.name,
       address: "mysql.internal", primaryEndpointAddress: "redis.internal",
     } };
   },
@@ -28,6 +28,7 @@ test("Managed data is private, encrypted and restricted to application tasks", a
   const db = resources.find(r => r.type === "aws:rds/instance:Instance")!;
   assert.equal(db.inputs.engine, "mysql");
   assert.equal(db.inputs.identifier, undefined, "Omitted identifier retains provider naming");
+  assert.equal(db.inputs.enabledCloudwatchLogsExports, undefined, "No named-log dependency for provider-autonamed callers");
   assert.equal(db.inputs.publiclyAccessible, false);
   assert.equal(db.inputs.storageEncrypted, true);
   assert.equal(db.inputs.skipFinalSnapshot, true);
@@ -36,6 +37,11 @@ test("Managed data is private, encrypted and restricted to application tasks", a
   assert.equal(redis.inputs.transitEncryptionEnabled, true);
   assert.equal(redis.inputs.atRestEncryptionEnabled, true);
   assert.equal(redis.inputs.numCacheClusters, 1);
+  assert.equal(redis.inputs.applyImmediately, true);
+  const engineLog = resources.find(r => r.type === "aws:cloudwatch/logGroup:LogGroup" && r.name === "redis-engine");
+  assert.equal(engineLog?.inputs.retentionInDays, 7);
+  assert.deepEqual(redis.inputs.logDeliveryConfigurations, [{ destination: "redis-engine", destinationType: "cloudwatch-logs", logFormat: "json", logType: "engine-log" }]);
+  assert.equal(redis.inputs.replicationGroupId, undefined);
   const groups = resources.filter(r => r.type === "aws:ec2/securityGroup:SecurityGroup");
   assert.equal(groups.length, 2);
   for (const group of groups) {
@@ -55,6 +61,14 @@ test("Database forwards an explicit physical identifier without changing other i
   await new Promise(resolve => db.passwordSecretArn.apply(resolve));
   const instance = resources.find(r => r.type === "aws:rds/instance:Instance" && r.name === "fixed-mysql")!;
   assert.equal(instance.inputs.identifier, "shop-mysql-dev");
+  assert.deepEqual(instance.inputs.enabledCloudwatchLogsExports, ["error"]);
+  const logs = resources.find(r => r.type === "aws:cloudwatch/logGroup:LogGroup" && r.name === "fixed-mysql-error")!;
+  assert.equal(logs.inputs.name, "/aws/rds/instance/shop-mysql-dev/error");
+  assert.equal(logs.inputs.retentionInDays, 7);
+  assert.ok(resources.indexOf(logs) < resources.indexOf(instance), "Named group is registered before enabling exports");
+  assert.equal(await new Promise(resolve => db.errorLogGroupName!.apply(resolve)), logs.inputs.name);
+  assert.equal(await new Promise(resolve => db.identifier.apply(resolve)), "shop-mysql-dev");
+  assert.equal(await new Promise(resolve => db.allocatedStorage.apply(resolve)), 20);
   assert.equal(instance.inputs.engine, "mysql");
   assert.equal(instance.inputs.publiclyAccessible, false);
   assert.equal(instance.inputs.storageEncrypted, true);

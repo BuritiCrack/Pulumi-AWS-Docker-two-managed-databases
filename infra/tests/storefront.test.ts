@@ -5,6 +5,7 @@ const resources: pulumi.runtime.MockResourceArgs[] = [];
 pulumi.runtime.setMocks({
   newResource: args => { resources.push(args); return { id: args.name + "-id", state: {
     ...args.inputs, arn: "arn:aws:mock:" + args.name, name: args.name,
+    arnSuffix: args.type.includes("targetGroup") ? "targetgroup/shop/123" : "app/shop/456",
     dnsName: "shop.example.test", repositoryUrl: "123.dkr.ecr.us-east-1.amazonaws.com/shop",
     imageName: "shop@sha256:test", repoDigest: "shop@sha256:test",
   } }; },
@@ -24,6 +25,10 @@ test("Storefront restricts ingress, injects secrets, persists files and avoids c
     region: "us-east-1", labMode: true,
   });
   await new Promise(resolve => shop.serviceName.apply(resolve));
+  assert.equal(await new Promise(resolve => shop.loadBalancerArnSuffix.apply(resolve)), "app/shop/456");
+  assert.equal(await new Promise(resolve => shop.targetGroupArnSuffix.apply(resolve)), "targetgroup/shop/123");
+  assert.equal(await new Promise(resolve => shop.fileSystemId.apply(resolve)), "shop-id");
+  assert.equal(await new Promise(resolve => shop.logGroupName.apply(resolve)), "shop");
   const service = resources.find(r => r.type === "aws:ecs/service:Service")!;
   assert.equal(service.inputs.desiredCount, 1);
   assert.equal(service.inputs.deploymentMaximumPercent, 100);
