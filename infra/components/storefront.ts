@@ -33,6 +33,29 @@ export class Storefront extends pulumi.ComponentResource {
     super("prestashop:compute:Storefront", name, {}, opts);
     const child = { parent: this };
     const image = new ContainerImage(`${name}-image`, args.labMode, child);
+    const frontend = this.provisionLoadBalancer(name, args, child);
+    const storage = this.provisionFileStorage(name, args, child);
+    const roles = this.provisionTaskRoles(name, args, storage, child);
+    const logs = new aws.cloudwatch.LogGroup(name, { retentionInDays: 7 }, child);
+    const cluster = new aws.ecs.Cluster(name, {}, child);
+    const task = this.provisionTaskDefinition(name, args, image, frontend, storage, roles, logs, child);
+    const service = this.provisionService(name, args, cluster, task, frontend.target, [
+      ...storage.mounts, frontend.listener, frontend.taskIngress, ...roles.dependencies,
+    ], child);
+
+    this.loadBalancerArnSuffix = frontend.loadBalancer.arnSuffix;
+    this.targetGroupArnSuffix = frontend.target.arnSuffix;
+    this.fileSystemId = storage.filesystem.id;
+    this.logGroupName = logs.name;
+    this.url = pulumi.interpolate`http://${frontend.loadBalancer.dnsName}`;
+    this.clusterName = cluster.name;
+    this.serviceName = service.name;
+    this.registerOutputs({ url: this.url, clusterName: this.clusterName, serviceName: this.serviceName,
+      loadBalancerArnSuffix: this.loadBalancerArnSuffix, targetGroupArnSuffix: this.targetGroupArnSuffix,
+      fileSystemId: this.fileSystemId, logGroupName: this.logGroupName });
+  }
+
+  private provisionLoadBalancer(name: string, args: StorefrontArgs, child: pulumi.CustomResourceOptions) {
     const lbGroup = new aws.ec2.SecurityGroup(`${name}-lb-access`, {
       vpcId: args.vpcId, ingress: [{ protocol: "tcp", fromPort: 80, toPort: 80, cidrBlocks: args.allowedCidrs }],
       egress: [{ protocol: "tcp", fromPort: 80, toPort: 80, securityGroups: [args.applicationSecurityGroupId] }],
@@ -55,6 +78,10 @@ export class Storefront extends pulumi.ComponentResource {
       loadBalancerArn: loadBalancer.arn, port: 80, protocol: "HTTP",
       defaultActions: [{ type: "forward", targetGroupArn: target.arn }],
     }, child);
+    return { loadBalancer, target, listener, taskIngress };
+  }
+
+  private provisionFileStorage(name: string, args: StorefrontArgs, child: pulumi.CustomResourceOptions) {
     const fileGroup = new aws.ec2.SecurityGroup(`${name}-files-access`, {
       vpcId: args.vpcId, ingress: [{ protocol: "tcp", fromPort: 2049, toPort: 2049,
         securityGroups: [args.applicationSecurityGroupId] }], egress: [],
@@ -73,6 +100,16 @@ export class Storefront extends pulumi.ComponentResource {
       subnetId: pulumi.output(args.dataSubnetIds).apply(ids => ids[index]),
       securityGroups: [fileGroup.id],
     }, child));
+    return { filesystem, access, mounts };
+  }
+
+  private provisionTaskRoles(
+    name: string,
+    args: StorefrontArgs,
+    storage: ReturnType<Storefront["provisionFileStorage"]>,
+    child: pulumi.CustomResourceOptions,
+  ) {
+    const { filesystem, access } = storage;
     const assumeRolePolicy = aws.iam.assumeRolePolicyForPrincipal({ Service: "ecs-tasks.amazonaws.com" });
     const execution = new aws.iam.Role(`${name}-execution`, { assumeRolePolicy }, child);
     const executionBase = new aws.iam.RolePolicyAttachment(`${name}-execution`, {
@@ -98,8 +135,25 @@ export class Storefront extends pulumi.ComponentResource {
             Bool: { "aws:SecureTransport": "true" } } }],
       })),
     }, child);
-    const logs = new aws.cloudwatch.LogGroup(name, { retentionInDays: 7 }, child);
-    const cluster = new aws.ecs.Cluster(name, {}, child);
+    return {
+      execution, taskRole, secretArns,
+      dependencies: [executionBase, secretPolicy, filesPolicy, adminVersion],
+    };
+  }
+
+  private provisionTaskDefinition(
+    name: string,
+    args: StorefrontArgs,
+    image: ContainerImage,
+    frontend: ReturnType<Storefront["provisionLoadBalancer"]>,
+    storage: ReturnType<Storefront["provisionFileStorage"]>,
+    roles: ReturnType<Storefront["provisionTaskRoles"]>,
+    logs: aws.cloudwatch.LogGroup,
+    child: pulumi.CustomResourceOptions,
+  ) {
+    const { loadBalancer } = frontend;
+    const { filesystem, access } = storage;
+    const { execution, taskRole, secretArns } = roles;
     const containers = pulumi.all({ image: image.digest, host: loadBalancer.dnsName,
       dbHost: args.databaseHost, dbName: args.databaseName, dbUser: args.databaseUser,
       redisHost: args.cacheHost, secrets: secretArns, logGroup: logs.name,
@@ -121,32 +175,31 @@ export class Storefront extends pulumi.ComponentResource {
         "awslogs-group": values.logGroup, "awslogs-region": args.region, "awslogs-stream-prefix": "prestashop",
       } },
     }]));
-    const task = new aws.ecs.TaskDefinition(name, {
+    return new aws.ecs.TaskDefinition(name, {
       family: name, cpu: "512", memory: "1024", networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"],
       executionRoleArn: execution.arn, taskRoleArn: taskRole.arn, containerDefinitions: containers,
       volumes: [{ name: "shop", efsVolumeConfiguration: { fileSystemId: filesystem.id,
         transitEncryption: "ENABLED", authorizationConfig: { accessPointId: access.id, iam: "ENABLED" } } },
         { name: "symfony-cache" }],
     }, child);
-    const service = new aws.ecs.Service(name, {
+  }
+
+  private provisionService(
+    name: string,
+    args: StorefrontArgs,
+    cluster: aws.ecs.Cluster,
+    task: aws.ecs.TaskDefinition,
+    target: aws.lb.TargetGroup,
+    dependencies: pulumi.Resource[],
+    child: pulumi.CustomResourceOptions,
+  ) {
+    return new aws.ecs.Service(name, {
       cluster: cluster.arn, taskDefinition: task.arn, launchType: "FARGATE", platformVersion: "1.4.0",
       desiredCount: 1, deploymentMaximumPercent: 100, deploymentMinimumHealthyPercent: 0,
       deploymentCircuitBreaker: { enable: true, rollback: true }, healthCheckGracePeriodSeconds: 1800,
       networkConfiguration: { subnets: args.publicSubnetIds, assignPublicIp: true,
         securityGroups: [args.applicationSecurityGroupId] },
       loadBalancers: [{ targetGroupArn: target.arn, containerName: "prestashop", containerPort: 80 }],
-    }, { ...child, dependsOn: [
-      ...mounts, listener, taskIngress, executionBase, secretPolicy, filesPolicy, adminVersion,
-    ] });
-    this.loadBalancerArnSuffix = loadBalancer.arnSuffix;
-    this.targetGroupArnSuffix = target.arnSuffix;
-    this.fileSystemId = filesystem.id;
-    this.logGroupName = logs.name;
-    this.url = pulumi.interpolate`http://${loadBalancer.dnsName}`;
-    this.clusterName = cluster.name;
-    this.serviceName = service.name;
-    this.registerOutputs({ url: this.url, clusterName: this.clusterName, serviceName: this.serviceName,
-      loadBalancerArnSuffix: this.loadBalancerArnSuffix, targetGroupArnSuffix: this.targetGroupArnSuffix,
-      fileSystemId: this.fileSystemId, logGroupName: this.logGroupName });
+    }, { ...child, dependsOn: dependencies });
   }
 }
