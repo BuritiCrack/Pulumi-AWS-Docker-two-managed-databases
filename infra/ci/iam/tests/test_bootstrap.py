@@ -116,6 +116,27 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.fixture.read_bytes(), before)
         self.assertFalse(self.output.exists())
 
+    def test_render_preserves_exact_statement_order_and_fragment_packing(self):
+        # Public offline CLI snapshots include every bundle field, statement order,
+        # action/resource list, trust condition and managed-policy chunk boundary.
+        # Unlike grant-normalized historical fingerprints, nothing is removed.
+        fingerprints = {
+            (False, False): "a35e5b69a4948075dec9bad1cc17fcefd08ef8ffda5a180fdc128c10e9f1c5d6",
+            (False, True): "794898f812a18b085acef0efae884462923fcd92cf44ba0774e73eb09a0dd8f0",
+            (True, False): "330ce1074d9ac221c32de82555fc9610862183a0d092fdc998511f5ecd4d47a1",
+            (True, True): "385aa01e42af6631b9230fe1c78b53d168716cb4e9709a136a2096f1b2a9047f",
+        }
+        for (boundary, immutable), fingerprint in fingerprints.items():
+            with self.subTest(boundary=boundary, immutable=immutable):
+                before = self.fixture.read_bytes()
+                args = self.args if boundary else self.args[:-2]
+                extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(hashlib.sha256(result.stdout.encode()).hexdigest(), fingerprint)
+                self.assertEqual(self.fixture.read_bytes(), before)
+                self.assertFalse(self.output.exists())
+
     def test_oidc_subject_prefix_render_changes_only_exact_subjects(self):
         for args in [self.args, self.args[:-2]]:
             baseline = self.run_cli(args=args)

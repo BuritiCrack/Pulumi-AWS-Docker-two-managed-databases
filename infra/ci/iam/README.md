@@ -282,6 +282,20 @@ existing policies automatically. Nothing here executes that update or a deploy.
   forms). Redis engine logs fit the existing `shop-*` family. No generic service
   union is broadened beyond those explicitly needed log groups.
 
+### Renderer responsibilities
+
+`policies.py` keeps the public `render(account, region, boundary=None,
+subject_prefix=None)` entry point and bundle shape. Private helpers validate the
+subject prefix, expand operation actions with the existing variant exclusions,
+build application-role and backend statements, construct trust, and pack managed
+policies. The render loop retains service scoping and discovery exceptions in
+catalog order. All helpers reuse `document` and `statement`; `coalesce` remains
+the only exact-field action-union implementation. Resource-less statements stay
+at their first occurrence, and discovery grants remain after backend statements.
+The offline CLI characterization pins the complete bundle in all four
+boundary/subject-prefix configurations, including statement order and fragment
+packing, without grant normalization or runtime Git-history access.
+
 `operations -> SAR -> scopes -> policies` remains the pipeline. Manual, bounded
 supplements cite the official [CloudWatch authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html)
 and [Logs authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html).
