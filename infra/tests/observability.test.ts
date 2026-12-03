@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import * as pulumi from "@pulumi/pulumi";
 const resources: pulumi.runtime.MockResourceArgs[] = [];
@@ -21,6 +22,12 @@ test("Native dashboard uses exact resource metrics, bounded logs and four action
     "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards:name=shop-observability");
   const dashboards = resources.filter(r => r.type === "aws:cloudwatch/dashboard:Dashboard");
   assert.equal(dashboards.length, 1);
+  // Captured from the complete pre-refactor mock rendering. Hash the original
+  // string, not parsed JSON: whitespace, property order and every widget matter.
+  assert.equal(createHash("sha256").update(dashboards[0].inputs.dashboardBody).digest("hex"),
+    "3fc564fa1f8815ded26938cc3b0ff25a12129df59d4df6ed0e81e7e83b7ee646");
+  assert.equal(dashboards[0].name, "shop-observability");
+  assert.equal(dashboards[0].inputs.dashboardName, "shop-observability");
   const body = JSON.parse(dashboards[0].inputs.dashboardBody);
   assert.equal(body.periodOverride, "inherit");
   const panels = body.widgets.filter((w: any) => w.type === "metric");
@@ -65,6 +72,10 @@ test("Native dashboard uses exact resource metrics, bounded logs and four action
     `SOURCE '${group}' | fields @timestamp, @message | sort @timestamp desc | limit 50`));
   const alarms = resources.filter(r => r.type === "aws:cloudwatch/metricAlarm:MetricAlarm");
   assert.equal(alarms.length, 4);
+  // Pin the complete ordered registrations, including descriptions, every input,
+  // logical names and provider options; subset assertions below explain intent.
+  assert.equal(createHash("sha256").update(JSON.stringify(alarms)).digest("hex"),
+    "4598a0c6e49894ebc352f3d27586ad87366c74197be040378a38e28ffacd6490");
   const expected = [
     ["HealthyHostCount", "AWS/ApplicationELB", { LoadBalancer: "app/actual-lb/123", TargetGroup: "targetgroup/actual-target/456" }, "Maximum", "LessThanThreshold", 1, 2],
     ["CPUUtilization", "AWS/ECS", { ClusterName: "actual-cluster", ServiceName: "actual-service" }, "Average", "GreaterThanThreshold", 80, 5],
