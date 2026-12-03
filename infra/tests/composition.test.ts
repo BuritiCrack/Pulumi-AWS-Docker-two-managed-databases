@@ -26,7 +26,35 @@ test("Entry point composes all blocks and exports only operational outputs", asy
   assert.deepEqual(Object.keys(result).sort(), ["adminUrl", "clusterName", "dashboardUrl", "serviceName", "url"]);
   await new Promise(resolve => result.dashboardUrl.apply(resolve));
   assert.equal(await new Promise(resolve => result.url.apply(resolve)), "http://shop.example.test");
-  await new Promise(resolve => result.serviceName.apply(resolve));
+  assert.equal(await new Promise(resolve => result.adminUrl.apply(resolve)), "http://shop.example.test/backoffice");
+  assert.equal(await new Promise(resolve => result.clusterName.apply(resolve)), "shop");
+  assert.equal(await new Promise(resolve => result.serviceName.apply(resolve)), "shop");
+  assert.equal(await new Promise(resolve => result.dashboardUrl.apply(resolve)),
+    "https://us-east-1.console.aws.amazon.com/cloudwatch/home?region=us-east-1#dashboards:name=shop-observability");
+  for (const output of Object.values(result)) assert.equal(await pulumi.isSecret(output), false);
+  const provider = resources.find(resource => resource.type === "pulumi:providers:aws")!;
+  assert.equal(provider.name, "aws");
+  assert.equal(provider.inputs.region, "us-east-1");
+  assert.deepEqual(JSON.parse(provider.inputs.defaultTags), { tags: {
+    Project: "prestashop", Stack: "test", ManagedBy: "Pulumi",
+  } });
+  const loadBalancerGroup = resources.find(resource => resource.name === "shop-lb-access")!;
+  assert.deepEqual(loadBalancerGroup.inputs, {
+    description: "Managed by Pulumi",
+    vpcId: "shop-network-vpc-id",
+    ingress: [{ protocol: "tcp", fromPort: 80, toPort: 80, cidrBlocks: ["203.0.113.4/32"] }],
+    egress: [{ protocol: "tcp", fromPort: 80, toPort: 80, securityGroups: ["shop-network-application-id"] }],
+  });
+  const taskIngress = resources.find(resource => resource.name === "shop-http")!;
+  assert.deepEqual(taskIngress.inputs, {
+    type: "ingress", protocol: "tcp", fromPort: 80, toPort: 80,
+    securityGroupId: "shop-network-application-id", sourceSecurityGroupId: "shop-lb-access-id",
+  });
+  const service = resources.find(resource => resource.type === "aws:ecs/service:Service")!;
+  assert.deepEqual(service.inputs.networkConfiguration, {
+    subnets: ["shop-network-public-0-id", "shop-network-public-1-id"],
+    assignPublicIp: true, securityGroups: ["shop-network-application-id"],
+  });
   for (const type of ["prestashop:network:Network", "prestashop:data:Database", "prestashop:data:Cache", "prestashop:compute:Storefront", "prestashop:compute:ContainerImage"]) {
     assert.equal(resources.filter(resource => resource.type === type).length, 1);
   }
