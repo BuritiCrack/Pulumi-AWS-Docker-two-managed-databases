@@ -10,6 +10,8 @@ export interface CacheArgs {
 }
 
 export class Cache extends pulumi.ComponentResource {
+  readonly memberClusters: pulumi.Output<string[]>;
+  readonly engineLogGroupName: pulumi.Output<string>;
   readonly host: pulumi.Output<string>;
   readonly port = pulumi.output(6379);
   readonly authTokenSecretArn: pulumi.Output<string>;
@@ -30,7 +32,11 @@ export class Cache extends pulumi.ComponentResource {
     const version = new aws.secretsmanager.SecretVersion(`${name}-token`, {
       secretId: secret.id, secretString: token,
     }, child);
+    const logs = new aws.cloudwatch.LogGroup(`${name}-engine`, { retentionInDays: 7 }, child);
     const cache = new aws.elasticache.ReplicationGroup(name, {
+      applyImmediately: true,
+      logDeliveryConfigurations: [{ destination: logs.name, destinationType: "cloudwatch-logs",
+        logFormat: "json", logType: "engine-log" }],
       description: "PrestaShop managed Redis OSS cache", engine: "redis", engineVersion: "7.1",
       nodeType: "cache.t3.micro", port: 6379, numCacheClusters: args.labMode ? 1 : 2,
       automaticFailoverEnabled: !args.labMode, multiAzEnabled: !args.labMode,
@@ -39,9 +45,12 @@ export class Cache extends pulumi.ComponentResource {
       transitEncryptionMode: "required", authToken: token,
       snapshotRetentionLimit: args.labMode ? 0 : 1,
     }, child);
+    this.memberClusters = cache.memberClusters;
+    this.engineLogGroupName = logs.name;
     this.host = cache.primaryEndpointAddress;
     this.authTokenSecretArn = pulumi.all([secret.arn, version.id]).apply(([arn]) => arn);
-    this.registerOutputs({ host: this.host, port: this.port,
+    this.registerOutputs({ memberClusters: this.memberClusters, engineLogGroupName: this.engineLogGroupName,
+      host: this.host, port: this.port,
       authTokenSecretArn: this.authTokenSecretArn });
   }
 }

@@ -116,8 +116,10 @@ application role/policy itself. CI roles cannot manage these CI IAM objects.
 
 - `operations.json`: declared graph lifecycle/read operation inventory, including
   provider availability-zone lookup, ECS/ECR/Docker, and current labMode=true.
-- `sar.json`: extracted official API-to-AuthorizedActions records for 182 operations,
-  with full-document SHA256 per service. Source pattern:
+- `sar.json`: original extracted official API-to-AuthorizedActions records for 182
+  operations, with original full-document SHA256 per service. Manual ELB and
+  observability supplements below are recorded separately, not covered by those hashes.
+  Original source pattern:
   `https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json`.
   This is the official machine Service Authorization Reference, not account APIs.
 - `scopes.json`: relevant official action/resource/condition metadata.
@@ -156,7 +158,164 @@ region. These are a coarser baseline, not tag-isolated protection of unrelated
 same-account networks/filesystems. Resource-less Describe/List/provider calls,
 ECR authorization, and ECS DeregisterTaskDefinition require Resource `*`; those
 statements retain aws:RequestedRegion. No `service:*` actions are emitted.
-Default service parameter groups are read-only graph dependencies.
+Default service parameter groups are graph dependencies, not managed here; the
+ElastiCache creation authorization exception below does not permit modifying them.
+
+### Evidenced RDS discovery exception (S1–S2)
+
+Human request (verbatim): "Continua con el fix, y amplia la politica, ademas revisa que no hayan casos similares para que no vuelva a fallar el deploy por algo similar."
+
+The 2026-11-26T07:04:00Z CloudTrail event showed deployment-role
+`rds:DescribeDBInstances` without a DB identifier, denied against `db:*`.
+Both preview and deploy now render that single read action separately against
+`arn:aws:rds:<REGION>:<ACCOUNT>:db:*`, retaining `aws:RequestedRegion` and the
+configured account/us-east-1. This also covers the named DB. No other action,
+write scope, trust, backend permission or declarative resource family changes.
+The generic SAR renderer remains the default; this is not global Resource `*`.
+
+The finite current-read audit found no other evidenced correction: ordinary
+pinned Terraform AWS v6.0.0 RDS subnet-group, EFS filesystem and ElastiCache
+cluster lookups pass identifiers. ELB, log-group, task-definition, DB-engine-version
+and orderable-option discovery reads already use resource-less statements;
+ECS conditional reads and ECR repository scopes stay unchanged. Parameter-group
+and other discovery paths remain uncertain. The exact Pulumi AWS 7.24 bundled
+provider source path was not proven; the event establishes the request, not its
+internal caller. This does not guarantee future deployments cannot fail.
+
+Preview planning passed but update failed; resources may be partially provisioned.
+No deployment retry or live IAM update is performed here. Existing managed-policy
+drift still refuses bootstrap apply; the parent separately owns any guarded
+policy-version update, live readback and deployment decision. To retain exactly
+two managed policies per role within 6144 characters each, resource-less service
+statements are grouped only when Effect, Resource and Condition match exactly;
+only their action sets are combined. Scoped statements, including the separate
+RDS grant, are not merged into that group. This changes statement placement and
+chunk contents, not non-target permissions. Without grouping, the no-boundary
+deploy rendering would require a third, target-only policy. The pre-change
+boundary-enabled deploy baseline already had three policies; the required
+interface now uses deploy-01/02 in both boundary modes, preserving all grants.
+
+Offline CLI tests pin complete non-target per-action/effect/resource/condition
+grants, trust, backend, policy names/ARNs and other bundle metadata against
+pre-change public-CLI fingerprints for all four legacy/immutable-prefix and
+boundary-present/omitted configurations. The baseline normalization accounts
+explicitly for the authorized boundary-enabled three-to-two attachment change;
+no other non-permission metadata is excluded. Tests check two policies per role,
+size limits, the whole target grant and named DB coverage. They do not promise
+byte-identical chunks, verify live policies or establish deployment success.
+
+### Evidenced ELB capacity read (elb-capacity-read S2–S3)
+
+The deployment denial evidences only
+`elasticloadbalancing:DescribeCapacityReservation`. The official
+[ELBv2 authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elbv2.html#elbv2-DescribeCapacityReservation)
+classifies it as **Read**, with no resource types or action-specific condition
+keys; the [API reference](https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeCapacityReservation.html)
+identifies the matching operation. Its one-action mapping is a manual supplement
+in `sar.json`, with both sources recorded in `supplemental_sources`; the original
+machine-document hashes and all other metadata are retained, not refreshed.
+`scopes.json` records Read classification and empty resources/conditions.
+
+Only deploy receives this Allow on Resource `*`, retaining the global
+`aws:RequestedRegion = us-east-1` condition. The existing `write` inventory bucket
+means deploy-only operations, not AWS Write classification (it already includes
+ECR GetAuthorizationToken). Keeping the new Read there preserves the entire
+preview bundle; no preview denial was evidenced. No ModifyCapacityReservation
+or other grant is added. Renderer, bootstrap and fake transport are unchanged.
+
+Public-CLI tests cover all four boundary/prefix configurations, pin the entire
+preview and complete non-target grants/trust/backend/metadata against pre-change
+fingerprints, and retain two named policies per role within 6144 characters.
+The prior RDS fingerprints remain unchanged: their normalization now excludes
+this separately verified ELB addition, the exact cache creation grant below, and
+the original RDS target.
+Tests use fresh synthetic children of the explicitly authorized container
+`C:/Users/jmbur/AppData/Local/Temp/gptBKFWX/gentle-elb-capacity-check01`, selected
+through TMP/TEMP/TMPDIR before Python starts, and remove their children in teardown.
+This source fix does not update live IAM or prove deployment success. Independent
+verification and guarded policy-version updates remain parent-owned; no deployment
+retry is authorized.
+
+### Evidenced ElastiCache creation dependency (cache-parameter-group S1–S4)
+
+The observed `CreateReplicationGroup` denial requires authorization against
+`arn:aws:elasticache:us-east-1:<ACCOUNT>:parametergroup:*`, not only the already
+allowed `parametergroup:default.redis7`. Deploy now receives a separate Allow
+for **only `elasticache:CreateReplicationGroup`** on that parameter-group family,
+within the configured account and region, with
+`StringEquals: aws:RequestedRegion = us-east-1`. The generic service resource
+union and every original grant (including this action's old resources) remain
+intact. No other action receives the family wildcard; preview stays unchanged.
+
+Public-CLI tests cover all four boundary/prefix configurations, preserve two
+existing policy names per role and the 6144-character limit, and pin all original
+grants/trust/backend/metadata. Prior RDS and ELB fingerprints remain unchanged:
+normalization excludes only the exact new action/effect/resource/condition grant,
+not the whole creation action. A temporary four-configuration differential also
+compares against the pre-change public-CLI output, including the whole preview.
+Tests select the explicitly authorized container
+`C:/Users/jmbur/AppData/Local/Temp/gptBKFWX/gentle-cache-parameter-check01`
+through TMP/TEMP/TMPDIR before Python starts; synthetic test children are removed
+in teardown. No live AWS/GitHub API, deployment or publication is performed by
+this fix. Independent verification and any guarded live IAM policy-version
+update remain parent-owned and do not authorize a deployment retry.
+
+## Observability lifecycle additions
+
+Source-only: a parent-authorized live IAM policy update is still required before
+an authorized shop deployment. Bootstrap refuses drift; it does not migrate the
+existing policies automatically. Nothing here executes that update or a deploy.
+
+- CloudWatch dashboard: `GetDashboard` in preview/deploy; `PutDashboard` and
+  `DeleteDashboards` deploy-only. ARN is **region-empty**
+  `arn:aws:cloudwatch::<ACCOUNT>:dashboard/shop-*`.
+- Alarms: `DescribeAlarms` and `ListTagsForResource` in both modes;
+  `PutMetricAlarm`, `DeleteAlarms`, `TagResource`, `UntagResource` deploy-only,
+  regional `alarm:shop-*`. Dashboard and alarm resource families are never unioned.
+  No metric/query/console-reader permissions are added to CI just to view widgets.
+- Redis delivery: only the five [documented permission-only actions](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Log_Delivery.html):
+  `GetLogDelivery`/`ListLogDeliveries` in both modes, with create/update/delete
+  deploy-only. AWS SAR supplies no resource type, so Resource `*` is unavoidable;
+  every grant retains the existing `aws:RequestedRegion = us-east-1` condition.
+- Named MySQL error logs: existing Logs lifecycle/tag/retention grants additionally
+  cover only `/aws/rds/instance/shop-mysql-dev/error` (plain and trailing `:*`
+  forms). Redis engine logs fit the existing `shop-*` family. No generic service
+  union is broadened beyond those explicitly needed log groups.
+
+### Renderer responsibilities
+
+`policies.py` keeps the public `render(account, region, boundary=None,
+subject_prefix=None)` entry point and bundle shape. Private helpers validate the
+subject prefix, expand operation actions with the existing variant exclusions,
+build application-role and backend statements, construct trust, and pack managed
+policies. The render loop retains service scoping and discovery exceptions in
+catalog order. All helpers reuse `document` and `statement`; `coalesce` remains
+the only exact-field action-union implementation. Resource-less statements stay
+at their first occurrence, and discovery grants remain after backend statements.
+The offline CLI characterization pins the complete bundle in all four
+boundary/subject-prefix configurations, including statement order and fragment
+packing, without grant normalization or runtime Git-history access.
+
+`operations -> SAR -> scopes -> policies` remains the pipeline. Manual, bounded
+supplements cite the official [CloudWatch authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html)
+and [Logs authorization table](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html).
+Original extracted mappings, full-document hashes and ELB provenance are retained;
+no new machine-document hash is claimed for these supplements. New CloudWatch
+statements reuse the existing exact-field coalescing helper; all other statement
+shapes and the 6144-character statement-boundary packer remain unchanged.
+Preview retains policies 01/02; deploy retains 01/02 and adds 03 in all four
+boundary/prefix modes. Even maximal exact-field coalescing measured 12613 total
+characters for boundary-enabled deploy, exceeding two documents' combined 12288
+limit before document overhead. The parent authorized the existing packer's third
+policy rather than wildcard widening, grant removal or a quota increase. Native
+attachment limits and every per-policy size assertion remain enforced. Old
+complete grant/trust fingerprints are preserved after
+removing only independently asserted observability additions. RDS discovery,
+ELB capacity read and the CreateReplicationGroup parameter-family exception
+remain separately pinned. Tests are synthetic/public-CLI only and use the caller's
+isolated TEMP/TMP directories, removing their own fixture children on teardown.
+Console access, service-linked roles and native delivery success remain separate
+operator/deployment prerequisites; no live validation is claimed.
 
 ## Preview backend evidence (pinned Pulumi 3.212.0)
 

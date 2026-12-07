@@ -1,4 +1,5 @@
 """Behavior tests through the public CLI; all child AWS commands are synthetic."""
+import fnmatch
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,56 @@ ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = "123456789012"
 REPO = "BuritiCrack/Pulumi-AWS-Docker-two-managed-databases"
 IMMUTABLE_PREFIX = "repo:BuritiCrack@65743671/Pulumi-AWS-Docker-two-managed-databases@1457370075"
+
+CACHE_PARAMETER_GRANT = {
+    "Effect": "Allow", "Action": "elasticache:CreateReplicationGroup",
+    "Resource": f"arn:aws:elasticache:us-east-1:{ACCOUNT}:parametergroup:*",
+    "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}},
+}
+
+
+def permission_grants(document, exclude=None, exclude_grants=()):
+    """Canonical complete grants, independent of grouping and chunk placement."""
+    return sorted({json.dumps({**s, "Action": action, "Resource": resource},
+                              sort_keys=True, separators=(",", ":"))
+                   for s in document["Statement"] for action in s["Action"]
+                   if action not in ((exclude,) if isinstance(exclude, str) else (exclude or ()))
+                   for resource in s["Resource"]
+                   if {**s, "Action": action, "Resource": resource} not in exclude_grants})
+
+
+DASHBOARD_ACTIONS = {"GetDashboard", "PutDashboard", "DeleteDashboards"}
+ALARM_READS = {"DescribeAlarms", "ListTagsForResource"}
+ALARM_WRITES = {"PutMetricAlarm", "DeleteAlarms", "TagResource", "UntagResource"}
+DELIVERY_READS = {"GetLogDelivery", "ListLogDeliveries"}
+DELIVERY_WRITES = {"CreateLogDelivery", "UpdateLogDelivery", "DeleteLogDelivery"}
+RDS_LOG = f"arn:aws:logs:us-east-1:{ACCOUNT}:log-group:/aws/rds/instance/shop-mysql-dev/error"
+OBS_ACTIONS = {"cloudwatch:" + a for a in DASHBOARD_ACTIONS | ALARM_READS | ALARM_WRITES} | {
+    "logs:" + a for a in DELIVERY_READS | DELIVERY_WRITES}
+
+
+def without_observability(bundle):
+    """Remove only separately asserted additions, retaining historical fingerprints."""
+    bundle = json.loads(json.dumps(bundle))
+    for mode in ["preview", "deploy"]:
+        role = bundle[mode]
+        statements = []
+        for s in role["permissions"]["Statement"]:
+            s["Action"] = [a for a in s["Action"] if a not in OBS_ACTIONS]
+            s["Resource"] = [r for r in s["Resource"] if r not in {RDS_LOG, RDS_LOG + ":*"}]
+            if s["Action"]:
+                statements.append(s)
+        role["permissions"]["Statement"] = statements
+        chunks = [[]]
+        for s in statements:
+            candidate = {"Version": "2012-10-17", "Statement": [*chunks[-1], s]}
+            if len(json.dumps(candidate, separators=(",", ":"))) > 6144:
+                chunks.append([])
+            chunks[-1].append(s)
+        role["managed_policies"] = [{**role["managed_policies"][i], "document": {
+            "Version": "2012-10-17", "Statement": chunk}} for i, chunk in enumerate(chunks)]
+    return bundle
+
 
 class BootstrapTests(unittest.TestCase):
     def setUp(self):
@@ -64,6 +115,27 @@ class BootstrapTests(unittest.TestCase):
                     "token.actions.githubusercontent.com:sub": f"repo:{REPO}:{subject}"}}}])
         self.assertEqual(self.fixture.read_bytes(), before)
         self.assertFalse(self.output.exists())
+
+    def test_render_preserves_exact_statement_order_and_fragment_packing(self):
+        # Public offline CLI snapshots include every bundle field, statement order,
+        # action/resource list, trust condition and managed-policy chunk boundary.
+        # Unlike grant-normalized historical fingerprints, nothing is removed.
+        fingerprints = {
+            (False, False): "a35e5b69a4948075dec9bad1cc17fcefd08ef8ffda5a180fdc128c10e9f1c5d6",
+            (False, True): "794898f812a18b085acef0efae884462923fcd92cf44ba0774e73eb09a0dd8f0",
+            (True, False): "330ce1074d9ac221c32de82555fc9610862183a0d092fdc998511f5ecd4d47a1",
+            (True, True): "385aa01e42af6631b9230fe1c78b53d168716cb4e9709a136a2096f1b2a9047f",
+        }
+        for (boundary, immutable), fingerprint in fingerprints.items():
+            with self.subTest(boundary=boundary, immutable=immutable):
+                before = self.fixture.read_bytes()
+                args = self.args if boundary else self.args[:-2]
+                extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(hashlib.sha256(result.stdout.encode()).hexdigest(), fingerprint)
+                self.assertEqual(self.fixture.read_bytes(), before)
+                self.assertFalse(self.output.exists())
 
     def test_oidc_subject_prefix_render_changes_only_exact_subjects(self):
         for args in [self.args, self.args[:-2]]:
@@ -218,6 +290,218 @@ class BootstrapTests(unittest.TestCase):
                 self.assertIn(":policy/prestashop/github-oidc-cicd/", policy["arn"])
                 flattened.extend(policy["document"]["Statement"])
             self.assertEqual(flattened, bundle[mode]["permissions"]["Statement"])
+
+    def test_cache_parameter_create_is_deploy_only_and_preserves_bundle(self):
+        # Current public-CLI baseline: preserve every old grant, including the
+        # target action's old resources; exclude only the exact added grant.
+        original = {
+            (False, False): "4369ef29f11d74c8dc9c5cb4af25e54497317b01e1cdb3495a80e8c64f30fd21",
+            (False, True): "9fa5b895f2db85d8ef57003153aa3ced8338e68de358a4c22674191063118cfc",
+            (True, False): "926d8897cf821c22b647d54f5ab1107a8cd452d1b54a8ebd635a0eced07bc937",
+            (True, True): "2b2b706e8736bc2b2ca2cacf3816b29a57800844297aa5609437a60872fb8bf0",
+        }
+        for (boundary, immutable), fingerprint in original.items():
+            with self.subTest(boundary=boundary, immutable=immutable):
+                args = self.args if boundary else self.args[:-2]
+                extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                before = self.fixture.read_bytes()
+                result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                bundle = json.loads(result.stdout)
+                self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
+                self.assertEqual(self.fixture.read_bytes(), before)
+                self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
+                for mode in ["preview", "deploy"]:
+                    role = bundle[mode]
+                    policies = role["managed_policies"]
+                    self.assertEqual([p["name"] for p in policies],
+                                     [f"prestashop-github-{mode}-{i:02}" for i in [1, 2]])
+                    self.assertEqual([s for p in policies for s in p["document"]["Statement"]],
+                                     role["permissions"]["Statement"])
+                    for p in policies:
+                        self.assertLessEqual(len(json.dumps(p["document"], separators=(",", ":"))), 6144)
+                    target = [s for s in role["permissions"]["Statement"]
+                              if CACHE_PARAMETER_GRANT["Resource"] in s["Resource"]]
+                    expected = {**CACHE_PARAMETER_GRANT,
+                                "Action": [CACHE_PARAMETER_GRANT["Action"]],
+                                "Resource": [CACHE_PARAMETER_GRANT["Resource"]]}
+                    self.assertEqual(target, [] if mode == "preview" else [expected])
+                    role["permissions"] = permission_grants(
+                        role["permissions"], exclude_grants=(CACHE_PARAMETER_GRANT,))
+                    role["managed_policies"] = [{k: v for k, v in p.items() if k != "document"}
+                                                for p in policies]
+                canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
+                self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), fingerprint)
+
+    def test_elb_capacity_read_is_deploy_only_and_preserves_bundle(self):
+        # Captured from the previous public CLI before catalog edits. Preserve
+        # all complete grants and bundle metadata except document chunk placement;
+        # preview additionally retains its entire byte-equivalent JSON structure.
+        original = {
+            (False, False): "7d4f2a5078cb543fafdd77043bf2ca23d7de5e35e4d3f17e04698e143a40e12f",
+            (False, True): "cda1a70513623deaab36c5469c7190cde9c06db8b016762cd2409c0398b930a1",
+            (True, False): "e945d7d6b0b5f13bf069a54905b5ca6dfeb550db184a35a9dc39c83837cf70b9",
+            (True, True): "a36f0f86f7513ebaf4229bb9e849165f59ece135219bcd06c6f59dfb4be68a19",
+        }
+        preview_hashes = {
+            False: "aa0a2370e41ac958866be8f4118bac35a65573dc55400c8139b9d6ddce4107a8",
+            True: "f2ff614b6475b8d3337dbb816e6c2e38dffbcae2772edbd1fcd2e21cc298b054",
+        }
+        action = "elasticloadbalancing:DescribeCapacityReservation"
+        for (boundary, immutable), fingerprint in original.items():
+            with self.subTest(boundary=boundary, immutable=immutable):
+                args = self.args if boundary else self.args[:-2]
+                extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                before = self.fixture.read_bytes()
+                result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                bundle = json.loads(result.stdout)
+                self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
+                self.assertEqual(self.fixture.read_bytes(), before)
+                self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
+                preview = json.dumps(bundle["preview"], sort_keys=True, separators=(",", ":"))
+                self.assertEqual(hashlib.sha256(preview.encode()).hexdigest(), preview_hashes[immutable])
+                for mode in ["preview", "deploy"]:
+                    role = bundle[mode]
+                    policies = role["managed_policies"]
+                    self.assertEqual([p["name"] for p in policies],
+                                     [f"prestashop-github-{mode}-{i:02}" for i in [1, 2]])
+                    managed = {"Statement": [s for p in policies for s in p["document"]["Statement"]]}
+                    self.assertEqual(permission_grants(managed), permission_grants(role["permissions"]))
+                    for p in policies:
+                        self.assertLessEqual(len(json.dumps(p["document"], separators=(",", ":"))), 6144)
+                    target = [json.loads(g) for g in permission_grants(role["permissions"])
+                              if json.loads(g)["Action"] == action]
+                    self.assertEqual(target, [] if mode == "preview" else [{
+                        "Effect": "Allow", "Action": action, "Resource": "*",
+                        "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}])
+                    self.assertIn(json.dumps({"Effect": "Allow",
+                        "Action": "elasticloadbalancing:DescribeLoadBalancers", "Resource": "*",
+                        "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
+                        sort_keys=True, separators=(",", ":")), permission_grants(role["permissions"]))
+                    role["permissions"] = permission_grants(
+                        role["permissions"], exclude=action, exclude_grants=(CACHE_PARAMETER_GRANT,))
+                    role["managed_policies"] = [{k: v for k, v in p.items() if k != "document"}
+                                                for p in policies]
+                canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
+                self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), fingerprint)
+
+    def test_rds_collection_read_preserves_non_target_bundle(self):
+        # Computed once from the pre-change public CLI in all four configurations:
+        # expand every statement into complete per-action/resource grants, exclude
+        # only DescribeDBInstances, and retain all other bundle fields plus policy
+        # names/ARNs. The boundary-enabled baseline had deploy-03: normalize that
+        # metadata alone to the explicitly required deploy-01/02 interface after
+        # verifying complete grant equality offline. All four cases now require
+        # exactly two named policies below. No permission differences were found.
+        # Managed grants must equal permissions before normalization. No committed
+        # test reads git/history or assumes chunk-byte stability.
+        original = {
+            (False, False): "2113571811eab1c641bf64003bedcef5c92b85c219e913a15885e15be49765fe",
+            (False, True): "0a43d2c8880a4ef3e5639808245d3e4d78e6a25f9b54da4b13c11ce55f91af3a",
+            (True, False): "269d779bef26f97d73923ed058a968e3cb53f29ec2ee4ca61d9062d20e4d0997",
+            (True, True): "63724f9f76accc3b799a27e12b6de3f0776e0dda01bba4b201a3f3ef273fad25",
+        }
+        action = "rds:DescribeDBInstances"
+        collection = f"arn:aws:rds:us-east-1:{ACCOUNT}:db:*"
+        for (boundary, immutable), fingerprint in original.items():
+            with self.subTest(boundary=boundary, immutable=immutable):
+                args = self.args if boundary else self.args[:-2]
+                extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                before = self.fixture.read_bytes()
+                result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                bundle = json.loads(result.stdout)
+                self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
+                self.assertEqual(self.fixture.read_bytes(), before)
+                self.assertFalse(self.output.exists())
+                bundle = without_observability(bundle)
+                for mode in ["preview", "deploy"]:
+                    role = bundle[mode]
+                    self.assertEqual([p["name"] for p in role["managed_policies"]],
+                                     [f"prestashop-github-{mode}-{i:02}" for i in [1, 2]])
+                    self.assertEqual([s for p in role["managed_policies"] for s in p["document"]["Statement"]],
+                                     role["permissions"]["Statement"])
+                    self.assertEqual(permission_grants(role["permissions"]), permission_grants({
+                        "Statement": [s for p in role["managed_policies"] for s in p["document"]["Statement"]]}))
+                    for p in role["managed_policies"]:
+                        self.assertLessEqual(len(json.dumps(p["document"], separators=(",", ":"))), 6144)
+                    if mode == "preview":
+                        self.assertTrue(all(a.split(":")[1].startswith(
+                            ("Get", "List", "Describe", "BatchGet", "BatchCheck"))
+                            for s in role["permissions"]["Statement"] for a in s["Action"]))
+                    for doc in [role["permissions"], *(p["document"] for p in role["managed_policies"])]:
+                        target = [s for s in doc["Statement"] if action in s["Action"]]
+                        if doc is role["permissions"] or target:
+                            self.assertEqual(target, [{"Effect": "Allow", "Action": [action],
+                                "Resource": [collection], "Condition": {
+                                    "StringEquals": {"aws:RequestedRegion": "us-east-1"}}}])
+                        # Evaluate the emitted grant for the observed collection and
+                        # the previous named DB, not a locally invented grant pattern.
+                        for resource in ([collection, collection[:-1] + "shop-mysql-dev"] if target else []):
+                            self.assertTrue(any(fnmatch.fnmatchcase(resource, arn)
+                                                for s in target for arn in s["Resource"]))
+                    # Exclude the separately pinned ELB action and exact cache grant;
+                    # retain all original RDS fingerprints and target assertions.
+                    exclusions = (action, "elasticloadbalancing:DescribeCapacityReservation")
+                    role["permissions"] = permission_grants(
+                        role["permissions"], exclude=exclusions, exclude_grants=(CACHE_PARAMETER_GRANT,))
+                    self.assertEqual(role["permissions"], permission_grants({"Statement": [
+                        s for p in role["managed_policies"] for s in p["document"]["Statement"]]},
+                        exclude=exclusions, exclude_grants=(CACHE_PARAMETER_GRANT,)))
+                    role["managed_policies"] = [{k: v for k, v in p.items() if k != "document"}
+                                                for p in role["managed_policies"]]
+                canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"))
+                self.assertEqual(hashlib.sha256(canonical.encode()).hexdigest(), fingerprint)
+
+    def test_observability_exact_grants_all_boundary_and_prefix_modes(self):
+        for boundary in [False, True]:
+            for immutable in [False, True]:
+                with self.subTest(boundary=boundary, immutable=immutable):
+                    before = self.fixture.read_bytes()
+                    args = self.args if boundary else self.args[:-2]
+                    extra = ["--oidc-subject-prefix", IMMUTABLE_PREFIX] if immutable else []
+                    result = self.run_cli(*extra, "--aws-cli", str(self.dir / "nonexistent"), args=args)
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    bundle = json.loads(result.stdout)
+                    self.assertEqual(result.stdout, json.dumps(bundle, sort_keys=True, indent=2) + "\n")
+                    self.assertEqual(self.fixture.read_bytes(), before)
+                    self.assertFalse(self.output.exists())
+                    for mode in ["preview", "deploy"]:
+                        role = bundle[mode]
+                        grants = [json.loads(g) for g in permission_grants(role["permissions"])]
+                        expected = set()
+                        actions = {"GetDashboard"} | ALARM_READS
+                        if mode == "deploy":
+                            actions |= DASHBOARD_ACTIONS | ALARM_WRITES
+                        for action in actions:
+                            resource = (f"arn:aws:cloudwatch::{ACCOUNT}:dashboard/shop-*" if action in DASHBOARD_ACTIONS
+                                        else f"arn:aws:cloudwatch:us-east-1:{ACCOUNT}:alarm:shop-*")
+                            expected.add(("cloudwatch:" + action, resource))
+                        deliveries = DELIVERY_READS | (DELIVERY_WRITES if mode == "deploy" else set())
+                        expected |= {("logs:" + a, "*") for a in deliveries}
+                        actual = {(g["Action"], g["Resource"]) for g in grants if g["Action"] in OBS_ACTIONS}
+                        self.assertEqual(actual, expected)
+                        for g in grants:
+                            if g["Action"] in OBS_ACTIONS:
+                                self.assertEqual(g["Condition"], {"StringEquals": {"aws:RequestedRegion": "us-east-1"}})
+                        for suffix in ["", ":*"]:
+                            actual_logs = {g["Action"] for g in grants if g["Resource"] == RDS_LOG + suffix}
+                            expected_logs = {"logs:ListTagsForResource", "logs:ListTagsLogGroup"}
+                            if mode == "deploy":
+                                expected_logs |= {"logs:" + a for a in ["CreateLogGroup", "DeleteLogGroup", "PutRetentionPolicy", "DeleteRetentionPolicy", "TagResource", "UntagResource", "TagLogGroup"]}
+                            self.assertEqual(actual_logs, expected_logs)
+                        policies = role["managed_policies"]
+                        indices = [1, 2] if mode == "preview" else [1, 2, 3]
+                        self.assertEqual([p["name"] for p in policies], [f"prestashop-github-{mode}-{i:02}" for i in indices])
+                        self.assertEqual([p["arn"] for p in policies], [f"arn:aws:iam::{ACCOUNT}:policy/prestashop/github-oidc-cicd/prestashop-github-{mode}-{i:02}" for i in indices])
+                        self.assertEqual(permission_grants(role["permissions"]), permission_grants({"Statement": [s for p in policies for s in p["document"]["Statement"]]}))
+                        for p in policies:
+                            self.assertLessEqual(len(json.dumps(p["document"], separators=(",", ":"))), 6144)
+                        if mode == "preview":
+                            self.assertTrue(all(g["Action"].split(":")[1].startswith(("Get", "List", "Describe", "BatchGet", "BatchCheck")) for g in grants))
 
     def test_apply_requires_private_fresh_output(self):
         self.rejected(self.run_cli("--apply"), "apply requires private fresh output directory", self.fixture.read_bytes())
