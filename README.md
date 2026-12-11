@@ -162,12 +162,15 @@ check-preview` / `check-deploy` validate without tools or writes; `preview` /
 `deploy` are **live operations**, invoked only by the gated jobs from `infra`.
 Encrypted configuration is copied into a private runner-temp directory, with
 mode 0600 files; only the copied `aws:profile` is removed. Original salt/provider,
-ciphertext, local YAML and DPAPI remain unchanged. Child output is deliberately
-suppressed (including on failure); config, state, passphrase and plans are never
-printed, uploaded or cached. Failure emits a generic stage error: investigate
-through a separately authorized secure operator session, never by adding secret
-logging or disabling plan enforcement. Runner-temp files are removed on normal
-completion/failure; the disposable hosted runner is the hard-stop boundary.
+ciphertext, local YAML and DPAPI remain unchanged. Deploy streams Pulumi stdout
+and stderr, including its internal preview and failure diagnostics; standalone PR
+preview keeps child output suppressed. Child stdin remains ignored/noninteractive.
+Pulumi's default secret masking and `--suppress-outputs` remain enabled, without
+`--show-secrets`; arbitrary provider errors may still contain sensitive values.
+The wrapper does not print config, state, passphrase or plans, or upload/cache them.
+Failure also emits a generic stage error; never disable plan enforcement or add
+secret logging. Runner-temp files are removed on normal completion/failure; the
+disposable hosted runner is the hard-stop boundary.
 
 Actions are full-commit pinned; Pulumi CLI is 3.212.0. Deployment alone installs
 Docker 28.3.3 and ECR helper v0.10.1 using Go 1.24.4 with checksum-database

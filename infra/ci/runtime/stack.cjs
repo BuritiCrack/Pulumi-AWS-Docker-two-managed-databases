@@ -1,5 +1,5 @@
 // Public CLI: check-preview|check-deploy validate without tools/writes;
-// preview|deploy operate only on the existing dev stack. Never log child output.
+// preview|deploy operate only on the existing dev stack. Only deploy streams child output.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -53,7 +53,7 @@ function execute(mode, config) {
     const common = ['--stack', 'dev', '--non-interactive', '--suppress-outputs', '--config-file', configFile];
     function run(command, args) {
       const result = spawnSync('pulumi', [command, ...common, ...args], {
-        cwd: project, env: childEnv, stdio: 'ignore',
+        cwd: project, env: childEnv, stdio: deploy ? ['ignore', 'inherit', 'inherit'] : 'ignore',
       });
       if (result.status !== 0) fail(`${command} failed`);
     }
