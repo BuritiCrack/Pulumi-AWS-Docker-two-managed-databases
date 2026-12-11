@@ -22,6 +22,7 @@ function invoke(mode, changes = {}, fail = '') {
     fs.writeFileSync(hook, `
       const fs = require('node:fs');
       const cp = require('node:child_process');
+      const spawnSync = cp.spawnSync;
       const calls = [];
       cp.spawnSync = (cmd, args, opts) => {
         const config = args.includes('--config-file') ? args[args.indexOf('--config-file') + 1] : null;
@@ -29,10 +30,16 @@ function invoke(mode, changes = {}, fail = '') {
           mode: config && (fs.statSync(config).mode & 511), docker: opts.env.DOCKER_CONFIG,
           dockerConfig: fs.readFileSync(opts.env.DOCKER_CONFIG + '/config.json', 'utf8'),
           backend: opts.env.PULUMI_BACKEND_URL, profile: opts.env.AWS_PROFILE,
-          cache: opts.env.AWS_ECR_DISABLE_CACHE, cwd: opts.cwd});
+          cache: opts.env.AWS_ECR_DISABLE_CACHE, cwd: opts.cwd, stdio: opts.stdio});
         fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify(calls));
         if (args[0] === 'preview' && args.includes('--save-plan') && ${JSON.stringify(fail)} !== 'no-plan') {
           fs.writeFileSync(args[args.indexOf('--save-plan') + 1], 'synthetic-current-plan');
+        }
+        if (opts.env.SYNTHETIC_PULUMI_DIAGNOSTICS === 'true') {
+          spawnSync(process.execPath, ['-e',
+            'process.stdout.write(' + JSON.stringify(args[0] + ' stdout diagnostic\\n') + ');' +
+            'process.stderr.write(' + JSON.stringify(args[0] + ' stderr diagnostic\\n') + ');'],
+            { env: opts.env, stdio: opts.stdio });
         }
         return {status: args[0] === ${JSON.stringify(fail)} ? 1 : 0};
       };
@@ -48,7 +55,8 @@ function invoke(mode, changes = {}, fail = '') {
     const result = spawnSync(process.execPath, ['--require', hook, cli, mode], { env, encoding: 'utf8' });
     const calls = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record)) : [];
     assert.equal(env.PULUMI_STACK_CONFIG, before);
-    assert.deepEqual(fs.readdirSync(dir).sort(), calls.length ? ['calls.json', 'hook.cjs'] : ['hook.cjs']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), calls.length ? ['calls.json', 'hook.cjs'] : ['hook.cjs'],
+      JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }));
     return { ...result, calls };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -108,10 +116,27 @@ test('main creates and enforces its own plan, with isolated ECR helper configura
   assert.equal(up.cache, 'true');
   assert.deepEqual(JSON.parse(up.dockerConfig), { credHelpers: { '123456789012.dkr.ecr.us-east-1.amazonaws.com': 'ecr-login' } });
 });
-test('failed main preview never applies and suppresses tool output', () => {
-  const r = invoke('deploy', main, 'preview');
-  assert.equal(r.status, 1); assert.equal(r.stdout, ''); assert.equal(r.stderr, 'CI stack: preview failed\n');
-  assert.equal(r.calls.length, 1);
+test('deploy streams both diagnostic channels on preview or up failure and cleans up', () => {
+  for (const stage of ['preview', 'up']) {
+    const r = invoke('deploy', { ...main, SYNTHETIC_PULUMI_DIAGNOSTICS: 'true' }, stage);
+    const stages = stage === 'preview' ? ['preview'] : ['preview', 'up'];
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, stages.map(command => `${command} stdout diagnostic\n`).join(''));
+    assert.equal(r.stderr, stages.map(command => `${command} stderr diagnostic\n`).join('')
+      + `CI stack: ${stage} failed\n`);
+    assert.equal(r.calls.length, stages.length);
+    for (const call of r.calls) assert.deepEqual(call.stdio, ['ignore', 'inherit', 'inherit']);
+  }
+});
+test('standalone preview keeps child diagnostics quiet on success and failure', () => {
+  for (const stage of ['', 'preview']) {
+    const r = invoke('preview', { SYNTHETIC_PULUMI_DIAGNOSTICS: 'true' }, stage);
+    assert.equal(r.status, stage ? 1 : 0);
+    assert.equal(r.stdout, stage ? '' : 'CI stack: preview succeeded\n');
+    assert.equal(r.stderr, stage ? 'CI stack: preview failed\n' : '');
+    assert.equal(r.calls.length, 1);
+    assert.equal(r.calls[0].stdio, 'ignore');
+  }
 });
 test('absent fresh plan fails closed; failed apply still cleans up', () => {
   const missing = invoke('deploy', main, 'no-plan');
